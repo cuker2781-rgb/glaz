@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Взгляд · ASCII</title>
+<style>
+  body { margin:0; background:#050505; overflow:hidden; touch-action:none }
+  canvas { position:fixed; inset:0; margin:auto; pointer-events:none }
+</style>
+<canvas role="img" aria-label="Голубой глаз из символов следит за указателем и моргает при нажатии"></canvas>
+<script>
+'use strict';
+const canvas = document.querySelector('canvas');
+const ctx = canvas.getContext('2d', {alpha:false});
+const {sin,cos,abs,sqrt,exp,hypot,PI,random} = Math;
+const clamp = x => Math.max(0,Math.min(1,x));
+const mix = (a,b,t) => a+(b-a)*t;
+function smooth(a,b,x) {
+  const u=clamp((x-a)/(b-a));
+  return u*u*(3-2*u);
+}
+const alphabet = ')(;:/-.,?!’@“& ';
+let w,h,cols,rows,scale,frame,pixels,cells;
+const masks = {};
+
+// Кэшируем только непрозрачные и полупрозрачные точки каждого знака.
+// Смещения учитывают ширину строки итогового Canvas.
+function makeFont() {
+  const tile=document.createElement('canvas');
+  tile.width=w; tile.height=h;
+  const g=tile.getContext('2d',{willReadFrequently:true});
+  g.font='bold '+Math.floor(w*1.67)+'px Consolas, "Courier New", monospace';
+  g.textAlign='center';
+  g.textBaseline='middle';
+  for(const c of alphabet) {
+    g.clearRect(0,0,w,h);
+    g.fillText(c,w/2,h*.51,w);
+    const data=g.getImageData(0,0,w,h).data, list=[];
+    for(let i=0;i<w*h;i++) {
+      const a=data[4*i+3];
+      if(a) list.push(i%w+Math.floor(i/w)*canvas.width,a/255);
+    }
+    masks[c]=new Float32Array(list);
+  }
+}
+function stamp(pos,char,r,g,b) {
+  const m=masks[char];
+  r=Math.min(255,r)-5; g=Math.min(255,g)-5; b=Math.min(255,b)-5;
+  for(let k=0;k<m.length;k+=2) {
+    const a=m[k+1];
+    pixels[pos+m[k]]=0xff000000 | (5+r*a) | ((5+g*a)<<8) | ((5+b*a)<<16);
+  }
+}
+
+// Координаты нормированы по половине ширины глаза.
+function contour(x) {
+  const arch=Math.pow(Math.max(0,1-x*x),.82);
+  const tilt=-.042*x+.044*Math.pow(x,4);
+  return [tilt-.365*arch*(1-.15*x),tilt+.295*arch*(1+.13*x)];
+}
+function buildGrid() {
+  // Повторяемый рисунок сохраняет положение сосудов при изменении размера.
+  let seed=137;
+  const rnd=()=> (seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296;
+  cells=[];
+  for(let j=0;j<rows;j++) for(let i=0;i<cols;i++) {
+    const x=(i+.5-cols/2)*w/scale, y=(j+.5-rows/2)*h/scale;
+    const [top,base]=contour(x);
+    cells.push({x,y,top,base,pos:j*h*canvas.width+i*w,n:rnd(),u:rnd(),vein:0});
+  }
+  function mark(x,y,value,type) {
+    const i=Math.floor(cols/2+x*scale/w), j=Math.floor(rows/2+y*scale/h);
+    if(i<0||i>=cols||j<0||j>=rows) return;
+    const cell=cells[j*cols+i];
+    cell[type]=Math.max(cell[type]||0,value);
+  }
+  // Капилляры растут от уголков, постепенно истончаются и ветвятся.
+  function vessel(x,y,dir,angle,len,depth) {
+    const steps=Math.ceil(len*350);
+    for(let i=0;i<steps;i++) {
+      angle=angle*.977+(rnd()-.5)*.42;
+      x+=dir*cos(angle)/350; y+=sin(angle)/350;
+      mark(x,y,(.5+.25*depth)*(1-i/steps*.69),'vein');
+      if(depth && (i===Math.floor(steps*.35)||i===Math.floor(steps*.68)))
+        vessel(x,y,dir,angle+(rnd()<.5?-.85:.85),len*.36,depth-1);
+    }
+  }
+  for(const side of [-1,1]) {
+    for(let i=0;i<14;i++) {
+      const x=side*(.79+rnd()*.19), [a,b]=contour(x);
+      vessel(x,mix(a,b,rnd()),-side,(rnd()-.5)*1.8,.18+rnd()*.34,2);
+    }
+  }
+  // Ресницы хранятся относительно края века и движутся вместе с ним.
+  for(const upper of [true,false]) for(let i=0;i<(upper?79:49);i++) {
+    const x0=rnd()*1.89-.91;
+    const len=(upper?.08:.045)*(.35+rnd())*(1+x0*.33);
+    const slope=x0*.85+.29+(rnd()-.5)*.4;
+    for(let k=0;k<40;k++) {
+      const t=k/40, x=x0+len*t*(slope+.34*t);
+      const y=contour(x0)[upper?0:1]+(upper?-1:1)*len*t;
+      mark(x,y,1-t*.88,upper?'lash':'lower');
+    }
+  }
+}
+function resize() {
+  const span=Math.min(innerWidth*.82,innerHeight*2.08);
+  const count=Math.max(102,Math.min(224,Math.round(span/5.5)));
+  w=Math.max(6,Math.min(11,Math.round(span*devicePixelRatio/count)));
+  h=Math.round(w*1.52);
+  scale=count*w/2;
+  cols=Math.ceil(count*1.15); rows=Math.ceil(scale*1.16/h);
+  canvas.width=cols*w; canvas.height=rows*h;
+  canvas.style.width=canvas.width*span/(2*scale)+'px';
+  canvas.style.height=canvas.height*span/(2*scale)+'px';
+  frame=ctx.createImageData(canvas.width,canvas.height);
+  pixels=new Uint32Array(frame.data.buffer);
+  makeFont(); buildGrid();
+}
+
+// Состояние взгляда и независимые часы моргания и саккад.
+let tx=0,ty=0,gx=0,gy=0,sx=0,sy=0,energy=0,previous=performance.now();
+let blinkAt=-1000,nextBlink=previous+3000+4000*random(),nextShift=0,lastMove=0;
+function blink(now) {
+  if(now-blinkAt<180) return;
+  blinkAt=now; nextBlink=now+3000+4000*random();
+}
+function track(e) {
+  const x=2*e.clientX/innerWidth-1, y=2*e.clientY/innerHeight-1;
+  const d=Math.max(1,hypot(x,y));
+  const now=performance.now();
+  energy=Math.max(energy,clamp(230*hypot(x/d-tx,y/d-ty)/Math.max(8,now-lastMove)));
+  lastMove=now; tx=x/d; ty=y/d;
+}
+addEventListener('pointermove',track);
+addEventListener('pointerdown',e=>{track(e);blink(performance.now())});
+addEventListener('resize',resize);
+function animate(now) {
+  const dt=Math.min(.05,(now-previous)/1000), t=now/1000;
+  previous=now;
+  if(now>nextBlink) blink(now);
+  const ms=now-blinkAt;
+  const closed=smooth(0,93,ms)*(1-smooth(126,310,ms));
+  if(now>nextShift) {
+    sx=(random()-.5)*.028; sy=(random()-.5)*.018;
+    nextShift=now+250+random()*1250;
+  }
+  const lerp=1-exp(-dt*15);
+  gx=mix(gx,.45*tx+sx+.002*sin(t*39),lerp);
+  gy=mix(gy,-.029+.128*ty+sy+.002*cos(t*33),lerp);
+  energy*=exp(-dt*3.4);
+  const pupil=.142+.007*sin(2.1*t)+.004*sin(3.7*t)+.024*energy;
+  const pulse=1+.055*sin(PI*2*1.12*t)+.018*sin(PI*4*1.12*t);
+  draw(closed,pupil,pulse);
+  requestAnimationFrame(animate);
+}
+
+function draw(closed,pupil,pulse) {
+  pixels.fill(0xff050505);
+  const squeeze=sqrt(1-1.24*gx*gx);
+  for(let index=0;index<cells.length;index++) {
+    const cell=cells[index];
+    const {x,y,top,base,pos,n,u,vein}=cell;
+    const side=abs(x);
+    const seam=mix(top,base,.79);
+    const upper=mix(top,seam,closed), lower=mix(base,seam,closed);
+    const a=y-upper, b=lower-y;
+    if(a<=0||b<=0||side>=1) {
+      const high=a<0, distance=high?-a:-b;
+      const offset=high?upper-top:lower-base;
+      const src=cells[index-Math.round(offset*scale/h)*cols];
+      const lash=src && (high?src.lash:src.lower);
+      if(lash) {
+        const v=(high?117:88)*lash;
+        stamp(pos,x>.23?'/':n>.5?'(':')',v,v*.87,v*.8);
+      } else if(side<1 && distance<(high?.034:.022)) {
+        const v=(high?78:125)*(.52+n*.48);
+        stamp(pos,'@&?:;'[Math.floor(u*5)],v,v*.73,v*.64);
+      } else if(side<.96 && distance<.23) {
+        const fold=high ? top-y-.11*(1-x*x) : y-base-.08*(1-x*x);
+        const v=(1-side**4)*exp(-900*fold*fold)*(high?75:49)*(1-closed*.75);
+        if(v>10 && n<.72) stamp(pos,u<.5?'-':',',v,v*.72,v*.62);
+      }
+      continue;
+    }
+    const shade=(.38+.62*smooth(0,.157,a))*(.66+.34*smooth(0,.058,b));
+    const dx=(x-gx)/squeeze, dy=y-gy, r=sqrt(dx*dx+dy*dy);
+    // Блики роговицы слегка отстают от движения радужки.
+    const hx=x-gx*.78+.103, hy=y-gy*.73+.136;
+    const light=(hx*hx+hy*hy*1.55);
+    if((light<.0038 && n<.88) || (hx-.091)**2+(hy+.026)**2<.00052 ||
+       ((hx-.21)**2+(hy-.252)**2<.001 && u<.39)) {
+      stamp(pos,u<.38?'.':u<.7?',':'-',255,255,255);
+    } else if(r<pupil) {
+      const v=6+9*(r/pupil)**6;
+      stamp(pos,n<.5?'@':'&',v,v+1,v+3);
+    } else if(r<.384) {
+      // Угловые гармоники формируют тонкие волокна и волнистый воротничок.
+      const theta=Math.atan2(dy,dx);
+      const q=(r-pupil)/(.384-pupil);
+      const angle=theta+.014*sin(17*theta+q*5)+.008*cos(29*theta-4*q);
+      const ridge=.31+.053*sin(13*theta)+.042*sin(33*theta);
+      const fiber=sin(83*angle)+.68*sin(139*angle+3*q)+.55*cos(49*angle-6*q);
+      const gold=1-smooth(ridge-.18,ridge+.035,q);
+      const rim=smooth(.81,1,q);
+      const v=shade*(.85+.23*dy/.38)*(.77+.27*fiber+.29*n+.28*exp(-1700*(q-ridge)**2))
+        *(.39+.61*smooth(0,.11,q))*(1-.8*rim);
+      const chars=rim>.45||q<.046?'@&?;:':'()/!“’';
+      stamp(pos,chars[Math.floor(u*chars.length)],mix(94,255,gold)*v,
+        mix(204,171,gold)*v,mix(245,75,gold)*v);
+    } else {
+      const red=smooth(.56,1,side);
+      const v=shade*(1-.46*side**3)*(.87+.18*n)*(.56+.44*smooth(.384,.413,r));
+      if(vein>.12) {
+        const f=clamp(vein*pulse);
+        stamp(pos,'/)(!’'[Math.floor(u*5)],mix(225*v,(90+119*n)*pulse,f),
+          mix(215*v,26*n,f),mix(222*v,42*n,f));
+      } else {
+        const chars=red>.68?';:?!':v<.48?'():;,':'.,--,';
+        stamp(pos,chars[Math.floor(u*chars.length)],(243+47*red)*v,
+          (247-226*red)*v,(255-221*red)*v);
+      }
+    }
+    // Влажный край нижнего века.
+    if(b<.012 && n<.8) stamp(pos,'-',218,192,182);
+  }
+  ctx.putImageData(frame,0,0);
+}
+resize();
+requestAnimationFrame(animate);
+</script>
+</html>
